@@ -1,0 +1,898 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+<title>INK CURRENT</title>
+<script async src="https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js?client=ca-pub-4099346100621490" crossorigin="anonymous"></script>
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  body {
+    background: #000;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    min-height: 100vh;
+    font-family: 'Segoe UI', sans-serif;
+    overflow: hidden;
+    touch-action: none;
+  }
+  #wrap {
+    position: relative;
+    width: 100%;
+    max-width: 420px;
+    max-height: 750px;
+  }
+  canvas {
+    display: block;
+    width: 100%;
+    height: 100%;
+    cursor: pointer;
+  }
+</style>
+</head>
+<body>
+<div id="wrap"><canvas id="c"></canvas></div>
+<script>
+// ── CANVAS SETUP ──────────────────────────────────────────────────────────────
+const wrap = document.getElementById('wrap');
+const canvas = document.getElementById('c');
+const ctx = canvas.getContext('2d');
+const DPR = Math.min(window.devicePixelRatio || 1, 2);
+const W_CSS = 420, H_CSS = 750;
+canvas.width  = W_CSS * DPR;
+canvas.height = H_CSS * DPR;
+canvas.style.width  = W_CSS + 'px';
+canvas.style.height = H_CSS + 'px';
+ctx.scale(DPR, DPR);
+const W = W_CSS, H = H_CSS;
+
+// ── COLORS ───────────────────────────────────────────────────────────────────
+const COLORS = {
+  cerulean: { h: 210, s: 85, l: 55, name: 'CERULEAN' },
+  crimson:  { h: 348, s: 85, l: 52, name: 'CRIMSON'  },
+  amber:    { h:  38, s: 90, l: 52, name: 'AMBER'    },
+};
+const COLOR_KEYS = ['cerulean', 'crimson', 'amber'];
+function hsl(h,s,l,a=1){ return `hsla(${h},${s}%,${l}%,${a})`; }
+function cHSL(key, a=1){ const c=COLORS[key]; return hsl(c.h,c.s,c.l,a); }
+
+// ── STATE ────────────────────────────────────────────────────────────────────
+const STATE = { START:0, PLAYING:1, GAMEOVER:2 };
+let state = STATE.START;
+
+// ── GAME VARS ─────────────────────────────────────────────────────────────────
+let score, hearts, combo, maxCombo, bestCombo;
+let nodeColor, nextNodeColor, cycleT, cycleDur;
+let bands, burst, particles, cracks, comboThreads;
+let bgHue, bgHueTarget;
+let shakeX, shakeY, shakeFr;
+let inkFlood, inkFloodAlpha;
+let phase, lastPhaseAnnounce, phaseRipple;
+let frameCount;
+let personalBest = parseInt(localStorage.getItem('ink_best') || '0');
+
+function initGame() {
+  score       = 0;
+  hearts      = 3;
+  combo       = 0;
+  maxCombo    = 0;
+  bestCombo   = 0;
+  nodeColor   = COLOR_KEYS[Math.floor(Math.random()*3)];
+  nextNodeColor = pickNextColor(nodeColor);
+  cycleT      = 0;
+  cycleDur    = 2.5;
+  bands       = [];
+  burst       = null;
+  particles   = [];
+  cracks      = [];
+  comboThreads= [];
+  bgHue       = 210;
+  bgHueTarget = 210;
+  shakeX=shakeY=shakeFr=0;
+  inkFlood    = false;
+  inkFloodAlpha = 0;
+  phase       = 0;
+  lastPhaseAnnounce = -1;
+  phaseRipple = null;
+  frameCount  = 0;
+}
+
+function pickNextColor(current) {
+  const others = COLOR_KEYS.filter(k=>k!==current);
+  return others[Math.floor(Math.random()*others.length)];
+}
+
+// ── NODE ──────────────────────────────────────────────────────────────────────
+const NODE = { x: 70, y: H/2 };
+
+// ── BAND SPAWNING ─────────────────────────────────────────────────────────────
+let bandSpawnTimer = 0;
+
+function getBandCount() {
+  if (score < 15) return 1;
+  if (score < 35) return 2;
+  return 3;
+}
+
+function getBandHeight() {
+  if (score >= 60) return 45;
+  if (score >= 35) return 55;
+  return 68;
+}
+
+function getBandSpeed() {
+  let base = 90; // px/s
+  if (score >= 60) base = 155;
+  else if (score >= 35) base = 125;
+  else if (score >= 15) base = 108;
+  // mid-screen acceleration at score>60 handled per-band
+  return base + Math.random()*30;
+}
+
+function getSpawnInterval() {
+  if (score >= 60) return 1.1;
+  if (score >= 35) return 1.4;
+  if (score >= 15) return 1.7;
+  return 2.2;
+}
+
+function spawnBand() {
+  const bh = getBandHeight();
+  const count = getBandCount();
+  const usedY = [];
+
+  for (let i=0; i<count; i++) {
+    let y1, attempts=0;
+    do {
+      y1 = 60 + Math.random()*(H - 120 - bh);
+      attempts++;
+    } while(usedY.some(uy=>Math.abs(uy-y1)<bh+20) && attempts<20);
+    usedY.push(y1);
+
+    const colorKey = COLOR_KEYS[Math.floor(Math.random()*3)];
+    const speed = getBandSpeed();
+    const isDecoy = score >= 35 && Math.random() < 0.25;
+    let decoyTimer = isDecoy ? (0.3 + Math.random()*0.3) : 0;
+    let trueColor  = isDecoy ? COLOR_KEYS[Math.floor(Math.random()*3)] : colorKey;
+    let displayColor = isDecoy ? trueColor : colorKey;
+
+    bands.push({
+      x: W + 20,
+      y1, y2: y1+bh,
+      color: colorKey,
+      displayColor,
+      trueColor,
+      isDecoy,
+      decoyTimer,
+      speed,
+      alpha: 1,
+      dying: false,
+      nearMissed: false,
+    });
+  }
+}
+
+// ── BURST ─────────────────────────────────────────────────────────────────────
+function fireBurst() {
+  if (burst) return; // one burst at a time
+  burst = {
+    x: NODE.x, y: NODE.y,
+    color: nodeColor,
+    r: 0,
+    maxR: getMaxBurstRadius(),
+    t: 0, dur: 0.55,
+    phase: 'expand', // expand → snap
+    jitters: Array.from({length:8},()=>({a:Math.random()*Math.PI*2,d:0.8+Math.random()*0.4})),
+  };
+}
+
+function getMaxBurstRadius() {
+  if (score >= 60) return 95;
+  if (score >= 35) return 110;
+  return 130;
+}
+
+// ── PARTICLES ─────────────────────────────────────────────────────────────────
+function spawnAbsorbParticles(x,y,colorKey) {
+  const c = COLORS[colorKey];
+  for (let i=0;i<24;i++) {
+    const angle = (i/24)*Math.PI*2;
+    const speed = 90+Math.random()*120;
+    particles.push({
+      x, y,
+      vx: Math.cos(angle)*speed,
+      vy: Math.sin(angle)*speed,
+      r: 3+Math.random()*4,
+      alpha: 1,
+      color: hsl(c.h, c.s, c.l+15),
+      life: 0.6+Math.random()*0.4,
+      t: 0,
+      type: 'drop',
+    });
+  }
+}
+
+function spawnCrackParticles(x,y) {
+  for (let i=0;i<12;i++) {
+    const angle = Math.random()*Math.PI*2;
+    particles.push({
+      x, y,
+      vx: Math.cos(angle)*(30+Math.random()*60),
+      vy: Math.sin(angle)*(30+Math.random()*60),
+      r: 2+Math.random()*3,
+      alpha: 1,
+      color: '#fff',
+      life: 0.4+Math.random()*0.3,
+      t:0,
+      type:'crack',
+    });
+  }
+}
+
+// ── PHASE DETECTION ───────────────────────────────────────────────────────────
+function getPhase() {
+  if (score >= 100) return 4;
+  if (score >= 60)  return 3;
+  if (score >= 35)  return 2;
+  if (score >= 15)  return 1;
+  return 0;
+}
+
+const PHASE_NAMES = ['WAVE 1','WAVE 2','WAVE 3','WAVE 4','WAVE 5'];
+
+// ── COMBO THREAD ──────────────────────────────────────────────────────────────
+let impactHistory = [];
+function addImpact(x,y) {
+  impactHistory.push({x,y});
+  if(impactHistory.length>3) impactHistory.shift();
+  if(combo>=3 && impactHistory.length>=2) {
+    comboThreads.push({
+      points: impactHistory.map(p=>({...p})),
+      alpha:1,
+      life:1.5,t:0
+    });
+  }
+}
+
+// ── SCREEN SHAKE ──────────────────────────────────────────────────────────────
+function triggerShake(frames=8, mag=4) {
+  shakeFr = frames;
+  shakeX = (Math.random()-0.5)*2*mag;
+  shakeY = (Math.random()-0.5)*2*mag;
+}
+
+// ── CRACK DRAWING ─────────────────────────────────────────────────────────────
+function addCrack() {
+  // Generate jagged crack segments from node
+  const segs = [];
+  let cx=NODE.x, cy=NODE.y;
+  const len=8, spread=18;
+  for(let i=0;i<len;i++){
+    const nx=cx+(Math.random()-0.5)*spread;
+    const ny=cy+(Math.random()-0.5)*spread;
+    segs.push({x1:cx,y1:cy,x2:nx,y2:ny});
+    cx=nx;cy=ny;
+  }
+  cracks.push(segs);
+}
+
+// ── PHASE RIPPLE ──────────────────────────────────────────────────────────────
+function triggerPhaseRipple() {
+  phaseRipple = { r:0, alpha:0.5, t:0, dur:0.8 };
+}
+
+// ── UPDATE ────────────────────────────────────────────────────────────────────
+let lastTime = 0;
+function update(ts) {
+  const dt = Math.min((ts - lastTime)/1000, 0.1);
+  lastTime = ts;
+  if (state !== STATE.PLAYING) return;
+  frameCount++;
+
+  // Phase check
+  const newPhase = getPhase();
+  if (newPhase !== phase) {
+    phase = newPhase;
+    triggerPhaseRipple();
+    triggerShake(12,6);
+  }
+
+  // Cycle color
+  cycleT += dt;
+  if (score >= 60) cycleDur = 1.8;
+  else cycleDur = 2.5;
+  if (cycleT >= cycleDur) {
+    cycleT = 0;
+    nodeColor = nextNodeColor;
+    nextNodeColor = pickNextColor(nodeColor);
+    bgHueTarget = COLORS[nodeColor].h;
+  }
+
+  // Bg hue drift
+  bgHue += (bgHueTarget - bgHue) * dt * 1.2;
+
+  // Spawn bands
+  bandSpawnTimer += dt;
+  const interval = getSpawnInterval();
+  if (bandSpawnTimer >= interval) {
+    bandSpawnTimer = 0;
+    spawnBand();
+  }
+
+  // Update bands
+  for (let i=bands.length-1; i>=0; i--) {
+    const b = bands[i];
+    // Decoy flash
+    if (b.isDecoy && b.decoyTimer > 0 && b.x < W*0.6) {
+      b.decoyTimer -= dt;
+      if (b.decoyTimer <= 0) {
+        b.displayColor = b.color; // reveal true color
+      }
+    }
+    // Mid-screen acceleration at phase 3+
+    const speedMult = (phase >= 3 && b.x < W*0.5) ? 1.25 : 1;
+    b.x -= b.speed * speedMult * dt;
+    if (b.dying) {
+      b.alpha -= dt*4;
+      if (b.alpha <= 0) { bands.splice(i,1); }
+      continue;
+    }
+    if (b.x + 30 < 0) { bands.splice(i,1); }
+  }
+
+  // Update burst
+  if (burst) {
+    burst.t += dt;
+    if (burst.phase === 'expand') {
+      const progress = Math.min(burst.t/burst.dur, 1);
+      // ease-out cubic
+      const ease = 1 - Math.pow(1-progress,3);
+      burst.r = ease * burst.maxR;
+      if (progress >= 1) {
+        burst.phase = 'snap';
+        burst.t = 0;
+      }
+    } else {
+      // snap collapse
+      burst.r *= (1 - dt*18);
+      if (burst.r < 2) burst = null;
+    }
+  }
+
+  // Burst–band collision (only during expand)
+  if (burst && burst.phase === 'expand') {
+    for (let i=bands.length-1; i>=0; i--) {
+      const b = bands[i];
+      if (b.dying) continue;
+      const cy = burst.y;
+      const r  = burst.r;
+      const bandMidX = b.x + 20; // approx center
+      // Check if burst circle overlaps band vertically AND horizontally
+      if (cy + r > b.y1 && cy - r < b.y2 && bandMidX < W + 30) {
+        if (b.displayColor === burst.color) {
+          // ABSORB
+          score++;
+          combo++;
+          if (combo > maxCombo) maxCombo = combo;
+          if (combo > bestCombo) bestCombo = combo;
+          spawnAbsorbParticles(b.x+15, (b.y1+b.y2)/2, b.color);
+          addImpact(b.x+15, (b.y1+b.y2)/2);
+          bgHueTarget = COLORS[b.color].h;
+          // Combo milestones
+          if (combo === 5 || combo === 10 || combo === 15) {
+            triggerShake(8,4);
+          }
+          b.dying = true;
+        } else {
+          // MISMATCH
+          hearts--;
+          combo = 0;
+          impactHistory = [];
+          addCrack();
+          spawnCrackParticles(NODE.x, NODE.y);
+          triggerShake(10,5);
+          b.dying = true;
+          if (hearts <= 0) startGameOver();
+        }
+      }
+    }
+    // Near-miss check
+    for (const b of bands) {
+      if (b.dying) continue;
+      if (b.displayColor !== burst.color) continue;
+      const cy = burst.y;
+      const r  = burst.r;
+      const gap = Math.min(Math.abs(cy - b.y1), Math.abs(cy - b.y2));
+      if (gap < burst.maxR * 0.20 && (cy + r < b.y1 || cy - r > b.y2)) {
+        b.nearMissed = true;
+        setTimeout(()=>{ if(b) b.nearMissed=false; }, 600);
+      }
+    }
+  }
+
+  // Update particles
+  for (let i=particles.length-1;i>=0;i--){
+    const p=particles[i];
+    p.t+=dt;
+    p.x+=p.vx*dt;
+    p.y+=p.vy*dt;
+    p.vy+=200*dt; // gravity
+    p.alpha = Math.max(0,1 - p.t/p.life);
+    if(p.t>=p.life) particles.splice(i,1);
+  }
+
+  // Update combo threads
+  for(let i=comboThreads.length-1;i>=0;i--){
+    const th=comboThreads[i];
+    th.t+=dt;
+    th.alpha=Math.max(0,1-th.t/th.life);
+    if(th.alpha<=0) comboThreads.splice(i,1);
+  }
+
+  // Update phase ripple
+  if(phaseRipple){
+    phaseRipple.t+=dt;
+    const prog=phaseRipple.t/phaseRipple.dur;
+    phaseRipple.r=prog*W;
+    phaseRipple.alpha=Math.max(0,0.5*(1-prog));
+    if(prog>=1) phaseRipple=null;
+  }
+
+  // Screen shake decay
+  if(shakeFr>0){
+    shakeFr--;
+    shakeX=(Math.random()-0.5)*6;
+    shakeY=(Math.random()-0.5)*6;
+    if(shakeFr<=0){shakeX=shakeY=0;}
+  }
+
+  // Update high score
+  if(score>personalBest){
+    personalBest=score;
+    localStorage.setItem('ink_best',personalBest);
+  }
+}
+
+// ── GAMEOVER SEQUENCE ─────────────────────────────────────────────────────────
+let gameOverT = 0;
+function startGameOver() {
+  state = STATE.GAMEOVER;
+  inkFlood = true;
+  inkFloodAlpha = 0;
+  gameOverT = 0;
+}
+
+// ── DRAW ──────────────────────────────────────────────────────────────────────
+function draw(ts) {
+  ctx.clearRect(0,0,W,H);
+
+  if (shakeFr > 0) ctx.save(), ctx.translate(shakeX,shakeY);
+
+  // Background gradient
+  const bg = ctx.createLinearGradient(0,0,0,H);
+  bg.addColorStop(0, hsl(bgHue,40,8));
+  bg.addColorStop(1, hsl((bgHue+30)%360,35,6));
+  ctx.fillStyle=bg;
+  ctx.fillRect(0,0,W,H);
+
+  // Sin wave bg layers
+  drawBgWaves();
+
+  if (state === STATE.START) {
+    drawStart();
+  } else if (state === STATE.PLAYING) {
+    drawGame();
+  } else if (state === STATE.GAMEOVER) {
+    drawGame();
+    drawGameOver(ts);
+  }
+
+  if (shakeFr > 0) ctx.restore();
+}
+
+function drawBgWaves() {
+  ctx.save();
+  for(let layer=0;layer<3;layer++){
+    const amp = 12+layer*8;
+    const freq = 0.008+layer*0.003;
+    const spd = (frameCount*0.3+layer*40);
+    ctx.beginPath();
+    ctx.moveTo(0,H*0.4+layer*80);
+    for(let x=0;x<=W;x+=4){
+      const y=H*0.4+layer*80+Math.sin(x*freq+spd*0.01)*amp;
+      ctx.lineTo(x,y);
+    }
+    ctx.lineTo(W,H);ctx.lineTo(0,H);ctx.closePath();
+    ctx.fillStyle=hsl(bgHue+layer*15,30,10,0.18-layer*0.04);
+    ctx.fill();
+  }
+  ctx.restore();
+}
+
+function drawGame() {
+  // Phase ripple
+  if(phaseRipple){
+    ctx.beginPath();
+    ctx.arc(W/2,H/2,phaseRipple.r,0,Math.PI*2);
+    ctx.strokeStyle=hsl(bgHue,80,70,phaseRipple.alpha);
+    ctx.lineWidth=8;
+    ctx.stroke();
+  }
+
+  // Combo threads
+  for(const th of comboThreads){
+    if(th.points.length<2) continue;
+    ctx.beginPath();
+    ctx.moveTo(th.points[0].x,th.points[0].y);
+    for(let i=1;i<th.points.length;i++) ctx.lineTo(th.points[i].x,th.points[i].y);
+    ctx.strokeStyle=hsl(bgHue,90,80,th.alpha*0.7);
+    ctx.lineWidth=2;
+    ctx.stroke();
+  }
+
+  // Bands
+  for(const b of bands){
+    const c=COLORS[b.displayColor];
+    ctx.save();
+    ctx.globalAlpha=b.alpha;
+    // Band fill
+    const bgrad=ctx.createLinearGradient(0,b.y1,0,b.y2);
+    bgrad.addColorStop(0,hsl(c.h,c.s,c.l+10,0.85));
+    bgrad.addColorStop(1,hsl(c.h,c.s,c.l-10,0.85));
+    ctx.fillStyle=bgrad;
+    ctx.fillRect(b.x, b.y1, W+40, b.y2-b.y1);
+    // Edge glow
+    ctx.strokeStyle=hsl(c.h,c.s,c.l+20,0.5);
+    ctx.lineWidth=2;
+    ctx.strokeRect(b.x,b.y1,W+40,b.y2-b.y1);
+    // Near-miss ripple on band
+    if(b.nearMissed){
+      ctx.beginPath();
+      ctx.arc(NODE.x,NODE.y,80+Math.sin(frameCount*0.3)*10,0,Math.PI*2);
+      ctx.strokeStyle=hsl(0,0,90,0.7);
+      ctx.lineWidth=3;
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+
+  // Burst
+  if(burst){
+    const c=COLORS[burst.color];
+    const progress= burst.phase==='expand' ? burst.r/burst.maxR : burst.r/burst.maxR;
+    ctx.save();
+    ctx.globalAlpha= burst.phase==='expand' ? 0.75 : 0.4;
+    for(let j=0;j<8;j++){
+      const jit=burst.jitters[j];
+      const angle=jit.a+(frameCount*0.05);
+      const off=jit.d*burst.r*0.12;
+      ctx.beginPath();
+      ctx.arc(burst.x+Math.cos(angle)*off, burst.y+Math.sin(angle)*off, burst.r, 0, Math.PI*2);
+      ctx.strokeStyle=hsl(c.h,c.s,c.l+15);
+      ctx.lineWidth=3;
+      ctx.stroke();
+    }
+    // Fill blob
+    ctx.beginPath();
+    ctx.arc(burst.x,burst.y,burst.r*0.85,0,Math.PI*2);
+    const bgrad=ctx.createRadialGradient(burst.x,burst.y,0,burst.x,burst.y,burst.r);
+    bgrad.addColorStop(0,hsl(c.h,c.s,c.l+20,0.6));
+    bgrad.addColorStop(1,hsl(c.h,c.s,c.l,0));
+    ctx.fillStyle=bgrad;
+    ctx.fill();
+    ctx.restore();
+  }
+
+  // Particles
+  for(const p of particles){
+    ctx.save();
+    ctx.globalAlpha=p.alpha;
+    ctx.beginPath();
+    ctx.arc(p.x,p.y,p.r,0,Math.PI*2);
+    ctx.fillStyle=p.color;
+    ctx.fill();
+    ctx.restore();
+  }
+
+  // Node
+  drawNode();
+
+  // HUD
+  drawHUD();
+}
+
+function drawNode() {
+  const c=COLORS[nodeColor];
+  const pulse=0.85+0.15*Math.sin(frameCount*0.12);
+
+  // Cracks
+  ctx.save();
+  for(const segs of cracks){
+    const isLast= hearts===1 && cracks.indexOf(segs)===cracks.length-1;
+    ctx.strokeStyle= isLast ? 'hsl(0,100%,55%)' : 'hsl(0,0%,80%)';
+    ctx.lineWidth=1.5;
+    ctx.beginPath();
+    for(const seg of segs){
+      ctx.moveTo(seg.x1,seg.y1);ctx.lineTo(seg.x2,seg.y2);
+    }
+    ctx.stroke();
+  }
+  ctx.restore();
+
+  // Node body
+  ctx.save();
+  const ng=ctx.createRadialGradient(NODE.x,NODE.y,0,NODE.x,NODE.y,22);
+  ng.addColorStop(0,hsl(c.h,c.s,c.l+20));
+  ng.addColorStop(1,hsl(c.h,c.s,c.l-15));
+  ctx.beginPath();
+  ctx.arc(NODE.x,NODE.y,20,0,Math.PI*2);
+  ctx.fillStyle=ng;
+  ctx.fill();
+
+  // Pulse ring
+  ctx.beginPath();
+  ctx.arc(NODE.x,NODE.y,20*pulse+8,0,Math.PI*2);
+  ctx.strokeStyle=hsl(c.h,c.s,c.l+25, 0.4+(0.4*pulse));
+  ctx.lineWidth=3;
+  ctx.stroke();
+
+  // Cycle countdown arc
+  const angle=-Math.PI/2;
+  const frac=Math.min(cycleT/cycleDur,1);
+  ctx.beginPath();
+  ctx.arc(NODE.x,NODE.y,34,angle,angle+frac*Math.PI*2);
+  ctx.strokeStyle=hsl(c.h,c.s,c.l+15,0.9);
+  ctx.lineWidth=4;
+  ctx.lineCap='round';
+  ctx.stroke();
+
+  // Next color indicator dot
+  const nc=COLORS[nextNodeColor];
+  const dotAngle=angle+frac*Math.PI*2;
+  ctx.beginPath();
+  ctx.arc(NODE.x+Math.cos(dotAngle)*34, NODE.y+Math.sin(dotAngle)*34, 5,0,Math.PI*2);
+  ctx.fillStyle=hsl(nc.h,nc.s,nc.l,0.9);
+  ctx.fill();
+
+  ctx.restore();
+
+  // Low-health vignette
+  if(hearts===1){
+    const vig=ctx.createRadialGradient(W/2,H/2,H*0.3,W/2,H/2,H*0.75);
+    vig.addColorStop(0,'transparent');
+    vig.addColorStop(1,hsl(0,90,30,0.3+0.1*Math.sin(frameCount*0.15)));
+    ctx.fillStyle=vig;
+    ctx.fillRect(0,0,W,H);
+  }
+}
+
+function drawHUD() {
+  ctx.save();
+  // Score
+  ctx.font='bold 32px monospace';
+  ctx.textAlign='center';
+  ctx.fillStyle=hsl(0,0,95);
+  ctx.fillText(score, W/2, 50);
+  // Best
+  ctx.font='13px monospace';
+  ctx.fillStyle=hsl(0,0,60);
+  ctx.fillText('BEST '+personalBest, W/2, 68);
+  // Combo
+  if(combo>=2){
+    ctx.font='bold 18px monospace';
+    ctx.fillStyle=hsl(bgHue,90,70);
+    ctx.fillText('×'+combo, W/2, 92);
+  }
+  // Hearts
+  const heartX=W-20;
+  for(let i=0;i<3;i++){
+    ctx.font='20px sans-serif';
+    ctx.textAlign='right';
+    ctx.fillStyle= i<hearts ? '#ff4466' : '#333';
+    ctx.fillText('♥', heartX-i*28, 46);
+  }
+  // Phase
+  ctx.font='11px monospace';
+  ctx.textAlign='left';
+  ctx.fillStyle=hsl(bgHue,70,70,0.7);
+  ctx.fillText(PHASE_NAMES[phase], 12, 46);
+
+  // Near-miss popup
+  ctx.restore();
+}
+
+function drawStart() {
+  ctx.save();
+  ctx.textAlign='center';
+  // Title
+  ctx.font='bold 52px monospace';
+  ctx.fillStyle=hsl(bgHue,90,75);
+  ctx.fillText('INK', W/2, H/2-100);
+  ctx.fillStyle=hsl(bgHue+30,90,65);
+  ctx.fillText('CURRENT', W/2, H/2-48);
+  // Subtitle
+  ctx.font='16px monospace';
+  ctx.fillStyle=hsl(0,0,70);
+  ctx.fillText('TAP WHEN COLOR MATCHES', W/2, H/2+20);
+  ctx.fillText('THE INCOMING BAND', W/2, H/2+42);
+  // Color legend
+  const legY=H/2+100;
+  const keys=COLOR_KEYS;
+  for(let i=0;i<keys.length;i++){
+    const c=COLORS[keys[i]];
+    const lx=W/2+(i-1)*110;
+    ctx.beginPath();
+    ctx.arc(lx,legY,12,0,Math.PI*2);
+    ctx.fillStyle=cHSL(keys[i]);
+    ctx.fill();
+    ctx.font='11px monospace';
+    ctx.fillStyle=hsl(0,0,80);
+    ctx.fillText(c.name,lx,legY+28);
+  }
+  // Tap prompt
+  ctx.font='bold 20px monospace';
+  ctx.fillStyle=hsl(0,0,95,0.7+0.3*Math.sin(frameCount*0.1));
+  ctx.fillText('TAP TO START', W/2, H-80);
+  ctx.restore();
+}
+
+function drawGameOver(ts) {
+  gameOverT += 0.016;
+
+  // Ink flood up from bottom
+  const floodProg = Math.min(gameOverT/0.6,1);
+  const floodH = H * floodProg;
+  ctx.save();
+  ctx.globalAlpha = 0.92;
+  const fg = ctx.createLinearGradient(0,H-floodH,0,H);
+  fg.addColorStop(0, hsl(COLORS[nodeColor].h,70,20,0));
+  fg.addColorStop(1, hsl(COLORS[nodeColor].h,70,15,0.97));
+  ctx.fillStyle=fg;
+  ctx.fillRect(0,H-floodH,W,floodH);
+  ctx.restore();
+
+  // Score screen appears at 0.6s
+  if(gameOverT < 0.55) return;
+  const fadeIn = Math.min((gameOverT-0.55)/0.3,1);
+  ctx.save();
+  ctx.globalAlpha=fadeIn;
+  ctx.textAlign='center';
+
+  // "INK FADED"
+  ctx.font='bold 30px monospace';
+  ctx.fillStyle=hsl(0,0,85);
+  ctx.fillText('INK FADED', W/2, H/2-160);
+
+  // Scores
+  ctx.font='bold 64px monospace';
+  ctx.fillStyle=hsl(bgHue,90,80);
+  ctx.fillText(score, W/2, H/2-90);
+
+  ctx.font='16px monospace';
+  ctx.fillStyle=hsl(0,0,65);
+  ctx.fillText('BEST  '+personalBest, W/2, H/2-55);
+
+  // Delta
+  if(score<personalBest && personalBest>0){
+    ctx.font='14px monospace';
+    ctx.fillStyle=hsl(40,90,65);
+    ctx.fillText((personalBest-score)+' away from your best', W/2, H/2-28);
+  } else if(score>=personalBest && score>0){
+    ctx.font='bold 14px monospace';
+    ctx.fillStyle=hsl(120,80,60);
+    ctx.fillText('NEW BEST!', W/2, H/2-28);
+  }
+
+  ctx.font='14px monospace';
+  ctx.fillStyle=hsl(0,0,60);
+  ctx.fillText('STREAK  '+maxCombo+' absorbs', W/2, H/2+4);
+  ctx.fillText(PHASE_NAMES[phase]+' reached', W/2, H/2+24);
+
+  // Retry button (available after 1.2s)
+  if(gameOverT >= 1.2) {
+    const bx=20, by=H/2+80, bw=W-40, bh=70;
+    const brg=ctx.createLinearGradient(bx,by,bx,by+bh);
+    brg.addColorStop(0,hsl(COLORS[nodeColor].h,80,45));
+    brg.addColorStop(1,hsl(COLORS[nodeColor].h,80,35));
+    ctx.fillStyle=brg;
+    roundRect(ctx,bx,by,bw,bh,16);
+    ctx.fill();
+    ctx.font='bold 22px monospace';
+    ctx.fillStyle='#fff';
+    ctx.fillText('TAP TO RETRY', W/2, by+bh/2+8);
+  }
+
+  // Share button
+  if(gameOverT >= 1.4) {
+    const sx=60, sy=H/2+168, sw=W-120, sh=44;
+    ctx.strokeStyle=hsl(0,0,60);
+    ctx.lineWidth=1.5;
+    roundRect(ctx,sx,sy,sw,sh,12);
+    ctx.stroke();
+    ctx.font='15px monospace';
+    ctx.fillStyle=hsl(0,0,75);
+    ctx.fillText('SHARE SCORE', W/2, sy+sh/2+5);
+  }
+
+  ctx.restore();
+}
+
+function roundRect(ctx,x,y,w,h,r){
+  ctx.beginPath();
+  ctx.moveTo(x+r,y);
+  ctx.lineTo(x+w-r,y);
+  ctx.arcTo(x+w,y,x+w,y+r,r);
+  ctx.lineTo(x+w,y+h-r);
+  ctx.arcTo(x+w,y+h,x+w-r,y+h,r);
+  ctx.lineTo(x+r,y+h);
+  ctx.arcTo(x,y+h,x,y+h-r,r);
+  ctx.lineTo(x,y+r);
+  ctx.arcTo(x,y,x+r,y,r);
+  ctx.closePath();
+}
+
+// ── INPUT ─────────────────────────────────────────────────────────────────────
+function handleTap(px,py) {
+  if (state === STATE.START) {
+    state = STATE.PLAYING;
+    initGame();
+    lastTime = performance.now();
+    return;
+  }
+  if (state === STATE.GAMEOVER) {
+    if (gameOverT >= 1.2) {
+      state = STATE.PLAYING;
+      initGame();
+      lastTime = performance.now();
+    }
+    return;
+  }
+  if (state === STATE.PLAYING) {
+    // Check share button area
+    fireBurst();
+  }
+}
+
+function handleShare() {
+  const txt=`INK CURRENT — Score: ${score} | Best: ${personalBest}\nCan you beat me? https://balinti.github.io/ink-current/`;
+  if(navigator.share) navigator.share({title:'INK CURRENT',text:txt}).catch(()=>{});
+  else { try{navigator.clipboard.writeText(txt);}catch(e){} }
+}
+
+canvas.addEventListener('pointerdown', e => {
+  e.preventDefault();
+  const rect=canvas.getBoundingClientRect();
+  const scaleX=W/rect.width, scaleY=H/rect.height;
+  const px=(e.clientX-rect.left)*scaleX;
+  const py=(e.clientY-rect.top)*scaleY;
+
+  // Share button tap (gameover)
+  if(state===STATE.GAMEOVER && gameOverT>=1.4){
+    const sx=60, sy=H/2+168, sw=W-120, sh=44;
+    if(px>=sx&&px<=sx+sw&&py>=sy&&py<=sy+sh){
+      handleShare(); return;
+    }
+  }
+  handleTap(px,py);
+});
+
+document.addEventListener('keydown', e => {
+  if(e.code==='Space'||e.code==='Enter') { e.preventDefault(); handleTap(W/2,H/2); }
+});
+
+// ── LOOP ──────────────────────────────────────────────────────────────────────
+function loop(ts) {
+  update(ts);
+  draw(ts);
+  requestAnimationFrame(loop);
+}
+
+// ── INIT ──────────────────────────────────────────────────────────────────────
+bgHue=210; bgHueTarget=210;
+frameCount=0;
+requestAnimationFrame(loop);
+</script>
+</body>
+</html>
